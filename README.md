@@ -17,15 +17,17 @@ flowchart LR
     W -- publica --> RX{{respostas.exchange}}
     RX --> RQ[(respostas.queue)]
     RQ -- "@RabbitListener" --> G
+    G -- armazena pendente --> DB[(MySQL)]
     G -- "SSE /api/stream (JWT)" --> R
+    R -- "POST /api/respostas/{id}/ack" --> G
 ```
 
 1. O React envia a pergunta ao **Gateway** (`POST /api/perguntas`) com o token JWT.
 2. O Gateway gera um `correlationId`, publica a pergunta em `perguntas.queue` e responde na hora com `202 Accepted`. Ele **não** chama a LLM.
 3. O **Worker** consome a pergunta, monta o prompt de "tutor acadêmico", chama a LLM via Spring AI e publica a resposta em `respostas.exchange`.
 4. A exchange roteia a mensagem para `respostas.queue`, que o Gateway escuta com `@RabbitListener`.
-5. O Gateway entrega a resposta ao usuário certo pela conexão **SSE** aberta (`GET /api/stream`).
-6. O React casa a resposta com a pergunta pelo `correlationId` e atualiza a tela.
+5. O Gateway salva a resposta pendente no MySQL e tenta enviá-la pela conexão **SSE** (`GET /api/stream`).
+6. O React atualiza a tela e confirma o recebimento com `POST /api/respostas/{correlationId}/ack`; então o Gateway remove a resposta do MySQL.
 
 ## Tecnologias
 
@@ -33,6 +35,7 @@ flowchart LR
 |---|---|
 | Front-end | React 19, Vite, Tailwind CSS 4, `@microsoft/fetch-event-source` |
 | Gateway | Spring Boot 4.2, Spring Web MVC, Spring Security (OAuth2 Resource Server / JWT), Spring AMQP |
+| Persistência | MySQL 8.4, Spring JDBC, Flyway |
 | Worker | Spring Boot 4.2 (sem Tomcat), Spring AMQP, Spring AI 2.1 (Ollama) |
 | Broker | RabbitMQ 3 (com painel de gestão) |
 | LLM | Ollama com o modelo `llama3.2` |
@@ -49,8 +52,10 @@ tutoria-ia/
 │       ├── controller/         # AuthController, PerguntaController, StreamController
 │       ├── dto/                # corpos de requisição e resposta HTTP
 │       ├── messaging/          # contratos das mensagens (PerguntaMessage, RespostaMessage)
+│       ├── repository/         # persistência de respostas pendentes no MySQL
 │       ├── security/           # JwtConfig, JwtService, UsuarioStore
 │       └── service/            # PerguntaPublisher, RespostaListener, SseEmitterRegistry
+│   └── src/main/resources/db/migration/ # migrations Flyway
 ├── worker/                     # consome perguntas, chama a LLM, publica respostas
 │   └── src/main/java/br/edu/tutoria/worker/
 │       ├── config/             # RabbitConfig
@@ -83,14 +88,15 @@ Na raiz do projeto:
 docker compose up --build
 ```
 
-O Compose sobe RabbitMQ, Ollama, Gateway, Worker e front-end. Na primeira execução, o serviço `ollama-init` baixa automaticamente o modelo `llama3.2`; esse download pode levar alguns minutos e exige vários GB de espaço.
+O Compose sobe RabbitMQ, MySQL, Ollama, Gateway, Worker e front-end. Na primeira execução, o serviço `ollama-init` baixa automaticamente o modelo `llama3.2`; esse download pode levar alguns minutos e exige vários GB de espaço. O Flyway cria a tabela de respostas automaticamente.
 
 - Front-end: http://localhost:5173
 - API do Gateway: http://localhost:8080
 - Painel do RabbitMQ: http://localhost:15672
+- MySQL: `localhost:3306` (banco `tutoria`)
 - Ollama: http://localhost:11434
 
-Para encerrar, use `Ctrl+C` e depois `docker compose down`. Os dados do RabbitMQ e os modelos do Ollama ficam nos volumes nomeados e são preservados. O modelo pode ser alterado definindo `OLLAMA_MODEL`; credenciais do RabbitMQ e segredo JWT também podem ser sobrescritos por `RABBITMQ_USER`, `RABBITMQ_PASSWORD` e `JWT_SECRET`.
+Para encerrar, use `Ctrl+C` e depois `docker compose down`. Os dados do RabbitMQ, MySQL e os modelos do Ollama ficam nos volumes nomeados e são preservados. O modelo pode ser alterado definindo `OLLAMA_MODEL`; credenciais do RabbitMQ/MySQL e segredo JWT também podem ser sobrescritos por `RABBITMQ_USER`, `RABBITMQ_PASSWORD`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD` e `JWT_SECRET`.
 
 ## Execução manual (fora do Docker Compose)
 
@@ -106,13 +112,13 @@ cd tutoria-ia
 ### 2. Subir o RabbitMQ e o Ollama
 
 ```powershell
-docker compose up -d rabbitmq ollama
+docker compose up -d rabbitmq mysql ollama
 docker compose exec ollama ollama pull llama3.2
 ```
 
 O download do modelo é feito uma vez e pesa alguns GB. Em computadores mais fracos, use um modelo menor (por exemplo `llama3.2:1b`) e ajuste `spring.ai.ollama.chat.options.model` em `worker/src/main/resources/application.yml`.
 
-- Painel do RabbitMQ: http://localhost:15672 (usuário `guest`, senha `guest`)
+- Painel do RabbitMQ: http://localhost:15672 (usuário `tutoria`, senha `tutoria-dev-password`)
 - API do Ollama: http://localhost:11434
 
 ### 3. Subir o Worker
@@ -169,11 +175,14 @@ Os usuários ficam fixos em memória (`UsuarioStore`), apenas para o trabalho.
 | `POST` | `/api/auth/login` | pública | Recebe `{ "usuario", "senha" }` e devolve `{ "token", "usuario" }`. Retorna `401` se as credenciais forem inválidas. |
 | `POST` | `/api/perguntas` | JWT | Recebe `{ "texto" }`, publica em `perguntas.queue` e devolve `202` com `{ "correlationId" }`. |
 | `GET` | `/api/stream` | JWT | Abre o stream SSE do usuário autenticado. |
+| `POST` | `/api/respostas/{correlationId}/ack` | JWT | Confirma o recebimento da resposta do próprio usuário e a remove do MySQL. Retorna `204`, mesmo se já tiver sido removida. |
 
 Eventos enviados em `/api/stream`:
 
 - `conectado` (dado `ok`): confirma que a conexão foi aberta.
 - `resposta` (dado JSON): `{ "correlationId", "userId", "texto", "erro" }`.
+
+Respostas não confirmadas ficam no MySQL por até 24 horas e são reenviadas quando o usuário abre ou reconecta o stream. Uma confirmação só pode remover uma resposta pertencente ao usuário autenticado.
 
 Todas as rotas protegidas exigem o header `Authorization: Bearer <token>`.
 
@@ -211,7 +220,8 @@ Topologia:
 | Tentativas esgotadas | O Worker publica uma resposta com `erro=true` e uma mensagem amigável; o front mostra a bolha em vermelho. |
 | Worker fora do ar | As perguntas ficam em `perguntas.queue` (durável) e são processadas quando o Worker volta. |
 | Mensagem em processamento quando o Worker cai | Sem ack, o RabbitMQ reentrega a mensagem. |
-| Usuário desconectado quando a resposta chega | O Gateway registra o log "descartada" e consome a mensagem; a resposta não é reenviada. |
+| Usuário desconectado quando a resposta chega | O Gateway mantém a resposta no MySQL e a envia quando o usuário reconectar. |
+| Front-end não confirma a resposta | Ela permanece no MySQL até a confirmação ou até expirar após 24 horas. |
 | Token ausente, inválido ou expirado | O Gateway responde `401`. |
 | Conexão SSE cai | O `fetch-event-source` tenta reconectar sozinho. |
 
@@ -250,6 +260,6 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/perguntas `
 
 - Os usuários são fixos em memória, sem cadastro nem banco de dados.
 - O token JWT fica só em memória no front: recarregar a página exige novo login.
-- Respostas para usuários desconectados são descartadas, e o histórico do chat não é persistido.
+- Respostas não confirmadas expiram após 24 horas; o histórico completo do chat não é persistido.
 - O segredo do JWT tem um valor padrão para desenvolvimento. Em produção, defina a variável de ambiente `JWT_SECRET` com pelo menos 32 caracteres.
 - Se o token expirar com o chat aberto, o stream tenta reconectar sem parar em vez de levar o usuário de volta ao login.

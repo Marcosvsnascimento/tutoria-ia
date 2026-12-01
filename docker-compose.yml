@@ -17,6 +17,25 @@ services:
       start_period: 15s
     restart: unless-stopped
 
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: tutoria
+      MYSQL_USER: ${MYSQL_USER:-tutoria}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-tutoria-dev-password}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-tutoria-root-dev-password}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
   ollama:
     image: ollama/ollama
     ports:
@@ -49,11 +68,16 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+      mysql:
+        condition: service_healthy
     environment:
       SPRING_RABBITMQ_HOST: rabbitmq
       SPRING_RABBITMQ_PORT: 5672
       SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USER:-tutoria}
       SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-tutoria-dev-password}
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/tutoria?serverTimezone=UTC
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:-tutoria}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:-tutoria-dev-password}
       APP_JWT_SECRET: ${JWT_SECRET:-local-dev-secret-please-change-at-least-32-chars}
     ports:
       - "8080:8080"
@@ -90,3 +114,4 @@ services:
 volumes:
   ollama_data:
   rabbitmq_data:
+  mysql_data:

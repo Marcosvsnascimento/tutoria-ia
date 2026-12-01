@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { fetchEventSource } from "@microsoft/fetch-event-source";
 import { API_URL } from "../utils/constants";
+import { confirmarRecebimento } from "../api/respostaApi";
 
 export function useAnswerStream(token, onResposta) {
   const [conectado, setConectado] = useState(false);
@@ -28,7 +29,11 @@ export function useAnswerStream(token, onResposta) {
         if (ev.event === "conectado") {
           setConectado(true);
         } else if (ev.event === "resposta") {
-          callbackRef.current(JSON.parse(ev.data));
+          const resposta = JSON.parse(ev.data);
+          callbackRef.current(resposta);
+          confirmarRecebimento(resposta.correlationId, token).catch((err) => {
+            console.warn("Falha ao confirmar recebimento da resposta:", err);
+          });
         }
       },
       onclose: () => setConectado(false),

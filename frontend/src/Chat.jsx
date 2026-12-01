@@ -16,6 +16,9 @@ export default function Chat({ token, usuario }) {
 
   const { conectado } = useAnswerStream(token, onResposta);
   const { enviar, enviando, erro } = useSendQuestion(token);
+  const correlationIdsConhecidos = new Set(
+    perguntas.map((pergunta) => pergunta.correlationId)
+  );
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -71,6 +74,16 @@ export default function Chat({ token, usuario }) {
             </div>
           );
         })}
+        {Object.entries(respostas)
+          .filter(([correlationId]) => !correlationIdsConhecidos.has(correlationId))
+          .map(([correlationId, resposta]) => (
+            <div
+              key={correlationId}
+              className="max-w-[85%] self-start whitespace-pre-wrap rounded-xl bg-gray-100 px-4 py-2 text-gray-800"
+            >
+              Resposta recuperada: {resposta.texto}
+            </div>
+          ))}
       </main>
 
       {erro && <p className="px-4 text-sm text-red-700">{erro}</p>}
