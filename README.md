@@ -75,7 +75,24 @@ tutoria-ia/
 
 O Maven não precisa estar instalado: cada projeto Spring inclui o wrapper (`mvnw` / `mvnw.cmd`).
 
-## Como executar
+## Como executar tudo com Docker Compose
+
+Na raiz do projeto:
+
+```bash
+docker compose up --build
+```
+
+O Compose sobe RabbitMQ, Ollama, Gateway, Worker e front-end. Na primeira execução, o serviço `ollama-init` baixa automaticamente o modelo `llama3.2`; esse download pode levar alguns minutos e exige vários GB de espaço.
+
+- Front-end: http://localhost:5173
+- API do Gateway: http://localhost:8080
+- Painel do RabbitMQ: http://localhost:15672
+- Ollama: http://localhost:11434
+
+Para encerrar, use `Ctrl+C` e depois `docker compose down`. Os dados do RabbitMQ e os modelos do Ollama ficam nos volumes nomeados e são preservados. O modelo pode ser alterado definindo `OLLAMA_MODEL`; credenciais do RabbitMQ e segredo JWT também podem ser sobrescritos por `RABBITMQ_USER`, `RABBITMQ_PASSWORD` e `JWT_SECRET`.
+
+## Execução manual (fora do Docker Compose)
 
 Use um terminal para cada processo. Os comandos abaixo são para o PowerShell do Windows. No Linux ou macOS, troque `.\mvnw.cmd` por `./mvnw`.
 
@@ -89,7 +106,7 @@ cd tutoria-ia
 ### 2. Subir o RabbitMQ e o Ollama
 
 ```powershell
-docker compose up -d
+docker compose up -d rabbitmq ollama
 docker compose exec ollama ollama pull llama3.2
 ```
 
